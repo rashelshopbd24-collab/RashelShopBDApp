@@ -26,8 +26,10 @@ jobs:
 
       - name: Install Android SDK
         run: |
+          set +o pipefail
           yes | sdkmanager --licenses
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          set -o pipefail
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
 
       - name: Create Android Project
         run: |
@@ -91,19 +93,26 @@ jobs:
 
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
               <uses-permission android:name="android.permission.INTERNET"/>
+
               <application
                   android:theme="@android:style/Theme.Material.Light.NoActionBar"
                   android:label="Rashel Shop BD"
                   android:icon="@mipmap/ic_launcher"
-                  android:usesCleartextTraffic="false">
+                  android:usesCleartextTraffic="false"
+                  android:supportsRtl="true">
+
                   <activity
                       android:name=".MainActivity"
+                      android:configChanges="orientation|screenSize|keyboardHidden"
                       android:exported="true">
+
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN"/>
                           <category android:name="android.intent.category.LAUNCHER"/>
                       </intent-filter>
+
                   </activity>
               </application>
           </manifest>
@@ -118,16 +127,11 @@ jobs:
           import android.net.Uri;
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
-          import android.webkit.WebChromeClient;
-          import android.webkit.ValueCallback;
           import android.webkit.WebSettings;
-          import android.graphics.Bitmap;
-          import android.view.KeyEvent;
 
           public class MainActivity extends Activity {
+
               private WebView webView;
-              private ValueCallback<Uri[]> fileCallback;
-              private static final int FILE_REQUEST = 100;
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
@@ -140,56 +144,52 @@ jobs:
                   settings.setJavaScriptEnabled(true);
                   settings.setDomStorageEnabled(true);
                   settings.setDatabaseEnabled(true);
-                  settings.setAllowFileAccess(true);
                   settings.setJavaScriptCanOpenWindowsAutomatically(true);
                   settings.setSupportMultipleWindows(false);
 
-                  webView.setWebViewClient(new WebViewClient());
+                  webView.setWebViewClient(new WebViewClient() {
 
-                  webView.setWebChromeClient(new WebChromeClient() {
                       @Override
-                      public boolean onShowFileChooser(
-                          WebView view,
-                          ValueCallback<Uri[]> callback,
-                          FileChooserParams params
+                      public boolean shouldOverrideUrlLoading(
+                          WebView view, String url
                       ) {
-                          if (fileCallback != null) {
-                              fileCallback.onReceiveValue(null);
-                          }
-                          fileCallback = callback;
+                          Uri uri = Uri.parse(url);
+                          String scheme = uri.getScheme();
+                          String host = uri.getHost();
 
-                          Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
-                          intent.addCategory(Intent.CATEGORY_OPENABLE);
-                          intent.setType("*/*");
-                          intent.putExtra(Intent.EXTRA_MIME_TYPES,
-                              new String[]{"image/*"});
-                          startActivityForResult(
-                              Intent.createChooser(intent, "ছবি নির্বাচন করুন"),
-                              FILE_REQUEST
-                          );
-                          return true;
+                          if (host != null &&
+                              (host.equals("wa.me") ||
+                               host.equals("api.whatsapp.com") ||
+                               host.equals("m.me"))) {
+                              openExternal(url);
+                              return true;
+                          }
+
+                          if (scheme != null &&
+                              !scheme.equals("http") &&
+                              !scheme.equals("https")) {
+                              openExternal(url);
+                              return true;
+                          }
+
+                          return false;
                       }
                   });
 
-                  webView.loadUrl("https://rashelshopbd.blogspot.com");
+                  webView.loadUrl(
+                      "https://rashelshopbd.blogspot.com"
+                  );
               }
 
-              @Override
-              protected void onActivityResult(
-                  int requestCode, int resultCode, Intent data
-              ) {
-                  super.onActivityResult(requestCode, resultCode, data);
-
-                  if (requestCode == FILE_REQUEST && fileCallback != null) {
-                      Uri[] results = null;
-                      if (resultCode == RESULT_OK && data != null) {
-                          Uri uri = data.getData();
-                          if (uri != null) {
-                              results = new Uri[]{uri};
-                          }
-                      }
-                      fileCallback.onReceiveValue(results);
-                      fileCallback = null;
+              private void openExternal(String url) {
+                  try {
+                      Intent intent = new Intent(
+                          Intent.ACTION_VIEW,
+                          Uri.parse(url)
+                      );
+                      startActivity(intent);
+                  } catch (Exception e) {
+                      // No compatible app available
                   }
               }
 
@@ -201,24 +201,47 @@ jobs:
                       super.onBackPressed();
                   }
               }
+
+              @Override
+              protected void onDestroy() {
+                  if (webView != null) {
+                      webView.destroy();
+                  }
+                  super.onDestroy();
+              }
           }
           EOF
 
       - name: Download App Logo
         run: |
-          curl -L "https://i.postimg.cc/15MfdLK0/file-00000000586c82088429c4b2fa470a77.webp" -o logo.webp
-          python3 -m pip install pillow
-          python3 - <<'PY'
+          curl -fL --retry 3 \
+          "https://i.postimg.cc/15MfdLK0/file-00000000586c82088429c4b2fa470a77.webp" \
+          -o logo.webp
+
+          python3 -m venv .venv
+          .venv/bin/pip install pillow
+
+          .venv/bin/python - <<'PY'
           from PIL import Image
           import os
 
           img = Image.open("logo.webp").convert("RGBA")
           img.thumbnail((300, 300))
-          icon = Image.new("RGBA", (432, 432), (255, 255, 255, 0))
-          icon.alpha_composite(img, ((432-img.width)//2, (432-img.height)//2))
 
-          os.makedirs("app/src/main/res/drawable", exist_ok=True)
-          icon.save("app/src/main/res/drawable/ic_launcher_foreground.png")
+          icon = Image.new(
+              "RGBA",
+              (432, 432),
+              (255, 255, 255, 0)
+          )
+
+          icon.alpha_composite(
+              img,
+              ((432-img.width)//2, (432-img.height)//2)
+          )
+
+          icon.save(
+              "app/src/main/res/drawable/ic_launcher_foreground.png"
+          )
 
           sizes = {
               "mdpi": 48,
@@ -231,11 +254,11 @@ jobs:
           for density, size in sizes.items():
               folder = f"app/src/main/res/mipmap-{density}"
               os.makedirs(folder, exist_ok=True)
-              icon.resize((size, size), Image.Resampling.LANCZOS).save(
-                  f"{folder}/ic_launcher.png"
-              )
 
-          os.makedirs("app/src/main/res/mipmap-anydpi-v26", exist_ok=True)
+              icon.resize(
+                  (size, size),
+                  Image.Resampling.LANCZOS
+              ).save(f"{folder}/ic_launcher.png")
           PY
 
           cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
@@ -247,14 +270,11 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
-
-      - name: Generate Gradle Wrapper
-        run: gradle wrapper --gradle-version 8.9
+        with:
+          gradle-version: '8.9'
 
       - name: Build APK
-        run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug
+        run: gradle assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -262,4 +282,3 @@ jobs:
           name: Rashel-Shop-BD-App-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-
